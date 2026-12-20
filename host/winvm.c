@@ -392,6 +392,21 @@ void hv_winvm_tablet(double x_norm, double y_norm, uint8_t buttons, int8_t wheel
     hv_xhci_tablet(board.usb, ax, ay, buttons, wheel);
 }
 
+void hv_winvm_touch(const HvTouchContact *contacts, int count) {
+    if (!board.usb) return;
+    hv_xhci_touch(board.usb, contacts, count);
+}
+
+int hv_winvm_touch_ready(void) {
+    HvXhci *x = board.usb;
+    if (!x) return 0;
+    pthread_mutex_lock(&x->mu);
+    int ms = x->touch_slot;
+    int ready = (ms >= 1 && ms <= HV_XHCI_SLOTS && x->slots[ms].ep_running[3]) ? 1 : 0;
+    pthread_mutex_unlock(&x->mu);
+    return ready;
+}
+
 void hv_winvm_send_ctrl_alt_del(void) {
     if (!board.usb) return;
     /* Left Ctrl (0xe0), Left Alt (0xe2), Delete (0x4c) */

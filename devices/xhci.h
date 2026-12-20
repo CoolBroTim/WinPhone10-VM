@@ -7,13 +7,23 @@
 
 /* xHCI 1.0 USB host controller (MSI-X + INTx) with:
    - Port 1: USB HID Boot Keyboard
-   - Port 2: USB HID Absolute Tablet (0..32767 X/Y, L/R/M buttons, scroll wheel)
-   Zero guest drivers required in EDK2 UEFI or Windows 11 ARM64. */
+   - Port 2: USB HID Absolute Tablet/Mouse (0..32767 X/Y, L/R/M buttons, scroll wheel)
+   - Port 3: USB HID 5-Finger Multi-Touch Touchscreen (Usage Page 0x0D, Parallel Mode)
+   Zero guest drivers required in EDK2 UEFI or Windows 10/11 ARM64. */
 #define HV_XHCI_SLOTS 8
-#define HV_XHCI_PORTS 2
+#define HV_XHCI_PORTS 3
 #define HV_XHCI_INTRS 4
 #define HV_XHCI_EPS 32 /* device context index 1..31 */
 #define HV_XHCI_REPORTS 256
+#define HV_XHCI_MAX_CONTACTS 5
+#define HV_TOUCH_REPORT_LEN 34
+
+typedef struct HvTouchContact {
+    uint8_t id;      /* stable per-finger tracking ID (1..255) */
+    uint8_t tip;     /* 1 = finger touching screen, 0 = just lifted */
+    uint16_t x;      /* 0..32767 absolute X */
+    uint16_t y;      /* 0..32767 absolute Y */
+} HvTouchContact;
 
 typedef struct HvXhciRing {
     uint64_t dequeue; /* guest PA of the next TRB */
@@ -51,6 +61,7 @@ typedef struct HvXhci {
     HvXhciSlot slots[HV_XHCI_SLOTS + 1];
     int kbd_slot;
     int tab_slot;
+    int touch_slot;
 
     pthread_mutex_t mu;
     /* Port 1 keyboard reports (8 bytes each) */
@@ -61,6 +72,10 @@ typedef struct HvXhci {
     uint8_t tab_reports[HV_XHCI_REPORTS][6];
     uint32_t thead, ttail;
     uint8_t tab_state[6];
+    /* Port 3 multi-touch digitizer reports (34 bytes: Report ID 1 + 5x6B contacts + 2B scan_time + 1B count) */
+    uint8_t touch_reports[HV_XHCI_REPORTS][HV_TOUCH_REPORT_LEN];
+    uint32_t mhead, mtail;
+    uint8_t touch_state[HV_TOUCH_REPORT_LEN];
 
     uint64_t delivered;
 } HvXhci;
@@ -72,7 +87,9 @@ void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
 void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down);
 /* Any thread: USB HID Absolute Tablet event (x, y in 0..32767; buttons bit0=L, bit1=R, bit2=M; wheel -127..127). */
 void hv_xhci_tablet(HvXhci *x, int abs_x, int abs_y, uint8_t buttons, int8_t wheel);
-/* CPU thread: hand waiting keyboard & tablet reports to the guest. */
+/* Any thread: USB HID Multi-Touch Touchscreen parallel frame (up to HV_XHCI_MAX_CONTACTS contacts). */
+void hv_xhci_touch(HvXhci *x, const HvTouchContact *contacts, int count);
+/* CPU thread: hand waiting keyboard, tablet & touch reports to the guest. */
 void hv_xhci_poll(HvXhci *x);
 
 #endif

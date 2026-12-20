@@ -25,7 +25,7 @@ struct SessionView: View {
                 VStack(spacing: 0) {
                     // Edge-to-edge Windows 10 Mobile Metal Viewport
                     MetalDisplayView(
-                        trackpadMode: $vm.trackpadMode,
+                        inputMode: $vm.inputMode,
                         rightClickArmed: $vm.rightClickArmed,
                         keyboardVisible: $vm.systemKeyboardVisible,
                         rotationQuarters: vm.rotationQuarters,
@@ -461,19 +461,19 @@ struct SessionView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("FRAMEBUFFER: \(vm.fbWidth)×\(vm.fbHeight) · \(vm.rotationQuarters * 90)° · \(vm.presentedFrames) FRAMES")
+                    Text("FB: \(vm.fbWidth)×\(vm.fbHeight) · \(vm.rotationQuarters * 90)° · \(vm.usbTouchReady ? "TOUCHSCREEN READY" : "TOUCH PENDING")")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .foregroundStyle(vm.usbTouchReady ? Color.green.opacity(0.9) : Color.white.opacity(0.55))
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                        drawerTile(icon: "keyboard", title: "Keyboard", active: vm.systemKeyboardVisible) {
+                        drawerTile(icon: "keyboard", title: "iOS Keyboard", active: vm.systemKeyboardVisible) {
                             vm.showQuickDrawer = false
                             vm.systemKeyboardVisible.toggle()
                         }
-                        drawerTile(icon: vm.trackpadMode ? "rectangle.and.hand.point.up.left" : "hand.tap",
-                                   title: vm.trackpadMode ? "Trackpad" : "Direct Touch",
-                                   active: vm.trackpadMode) {
-                            vm.trackpadMode.toggle()
+                        drawerTile(icon: vm.inputMode.icon,
+                                   title: vm.inputMode.title,
+                                   active: vm.inputMode == .touchscreen) {
+                            vm.cycleInputMode()
                         }
                         drawerTile(icon: "computermouse", title: "Right-Click", active: vm.rightClickArmed) {
                             vm.rightClickArmed.toggle()
@@ -487,6 +487,10 @@ struct SessionView: View {
                                    active: vm.aspectFillMode) {
                             vm.toggleAspectFill()
                         }
+                        drawerTile(icon: "gearshape", title: "Win Settings") {
+                            vm.showQuickDrawer = false
+                            WinIOSBridge.shared.sendSettingsKey()
+                        }
                         drawerTile(icon: "bell.badge", title: "Action Center") {
                             vm.showQuickDrawer = false
                             WinIOSBridge.shared.sendActionCenterKey()
@@ -498,6 +502,14 @@ struct SessionView: View {
                         drawerTile(icon: "waveform.path.ecg", title: "Task Mgr") {
                             vm.showQuickDrawer = false
                             WinIOSBridge.shared.sendKeyCombo(withModifiers: [NSNumber(value: 0xe0), NSNumber(value: 0xe1)], key: 0x29)
+                        }
+                        drawerTile(icon: "keyboard.badge.ellipsis", title: "Win Touch Kbd") {
+                            vm.showQuickDrawer = false
+                            WinIOSBridge.shared.sendTouchKeyboardKey()
+                        }
+                        drawerTile(icon: "escape", title: "Escape") {
+                            vm.showQuickDrawer = false
+                            WinIOSBridge.shared.sendEscape()
                         }
                         drawerTile(icon: "safari", title: vm.useSafariForOAuth ? "OAuth: Safari" : "OAuth: Edge",
                                    active: vm.useSafariForOAuth) {

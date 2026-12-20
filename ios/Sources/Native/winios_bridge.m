@@ -263,6 +263,11 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     return tr != 0;
 }
 
+- (BOOL)usbTouchReady {
+    if (!_vmRunning) return NO;
+    return hv_winvm_touch_ready() != 0;
+}
+
 - (uint64_t)usbEventsDelivered {
     if (!_vmRunning) return 0;
     uint64_t d = 0;
@@ -653,12 +658,13 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     uint32_t w = [self framebufferWidth], h = [self framebufferHeight];
     uint64_t frames = [self presentedFrames];
 
-    int kbdReady = 0, tabReady = 0;
+    int kbdReady = 0, tabReady = 0, touchReady = 0;
     uint64_t usbDelivered = 0;
     uint64_t jitUsedBytes = 0, jitCapBytes = 0, jitFullFlushes = 0, wfiTicks = 0;
     double wfiIdlePct = _lastWfiIdlePct;
     if (running) {
         hv_winvm_usb_stats(&kbdReady, &tabReady, &usbDelivered);
+        touchReady = hv_winvm_touch_ready();
         hv_winvm_engine_stats(&jitUsedBytes, &jitCapBytes, &jitFullFlushes, &wfiTicks);
         uint64_t nowMach = mach_absolute_time();
         if (_lastMachTicks > 0 && nowMach > _lastMachTicks && wfiTicks >= _lastWfiTicks && _configuredCPUs > 0) {
@@ -691,6 +697,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         @"frames_presented: %llu\n"
         @"usb_kbd_ready: %d\n"
         @"usb_tab_ready: %d\n"
+        @"usb_touch_ready: %d\n"
         @"usb_delivered: %llu\n",
         running ? @"true" : @"false",
         self.isRunningInLiveContainer ? @"true" : @"false",
@@ -707,7 +714,7 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         wfiIdlePct,
         w, h, _displayRotationQuarters * 90,
         frames,
-        kbdReady, tabReady, usbDelivered];
+        kbdReady, tabReady, touchReady, usbDelivered];
     [txt writeToFile:statusFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
@@ -723,6 +730,30 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 - (void)sendTabletNormalizedX:(double)x y:(double)y buttons:(uint8_t)buttons wheel:(int8_t)wheel {
     if (!_vmRunning) return;
     hv_winvm_tablet(x, y, buttons, wheel);
+}
+
+- (void)sendTouchContactIDs:(const uint8_t *)ids
+                       tips:(const uint8_t *)tips
+                         xs:(const double *)xs
+                         ys:(const double *)ys
+                      count:(NSInteger)count {
+    if (!_vmRunning || count < 0) return;
+    int n = (int)count;
+    if (n > HV_XHCI_MAX_CONTACTS) n = HV_XHCI_MAX_CONTACTS;
+    HvTouchContact contacts[HV_XHCI_MAX_CONTACTS];
+    for (int i = 0; i < n; i++) {
+        double nx = xs[i];
+        double ny = ys[i];
+        if (nx < 0.0) nx = 0.0;
+        if (nx > 1.0) nx = 1.0;
+        if (ny < 0.0) ny = 0.0;
+        if (ny > 1.0) ny = 1.0;
+        contacts[i].id = ids[i];
+        contacts[i].tip = tips[i] ? 1 : 0;
+        contacts[i].x = (uint16_t)(nx * 32767.0 + 0.5);
+        contacts[i].y = (uint16_t)(ny * 32767.0 + 0.5);
+    }
+    hv_winvm_touch(contacts, n);
 }
 
 - (void)sendKeyHid:(uint8_t)usage down:(BOOL)down {
@@ -778,6 +809,16 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 - (void)sendTaskViewKey {
     /* Win+Tab opens Windows 10 Task View / Multitasking Switcher */
     [self sendKeyComboWithModifiers:@[@(0xe3)] key:0x2b];
+}
+
+- (void)sendSettingsKey {
+    /* Win+I opens Windows 10 Settings (Display orientation, Tablet Mode, Wi-Fi) */
+    [self sendKeyComboWithModifiers:@[@(0xe3)] key:0x0c];
+}
+
+- (void)sendTouchKeyboardKey {
+    /* Win+Ctrl+O toggles Windows 10 On-Screen Keyboard */
+    [self sendKeyComboWithModifiers:@[@(0xe3), @(0xe0)] key:0x12];
 }
 
 - (void)sendEscape {

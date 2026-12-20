@@ -22,6 +22,32 @@ struct SafariSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
 }
 
+enum TouchInputMode: Int, CaseIterable {
+    case touchscreen = 0
+    case trackpad = 1
+    case mouse = 2
+
+    var title: String {
+        switch self {
+        case .touchscreen: return "Touchscreen"
+        case .trackpad: return "Trackpad"
+        case .mouse: return "Direct Mouse"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .touchscreen: return "hand.draw.fill"
+        case .trackpad: return "rectangle.and.hand.point.up.left"
+        case .mouse: return "cursorarrow.click"
+        }
+    }
+
+    var next: TouchInputMode {
+        TouchInputMode(rawValue: (rawValue + 1) % Self.allCases.count) ?? .touchscreen
+    }
+}
+
 enum ImportSlot: String, Identifiable {
     case code
     case vars
@@ -66,11 +92,12 @@ final class VMViewModel: ObservableObject {
 
     @Published var usbKeyboardReady: Bool = false
     @Published var usbTabletReady: Bool = false
+    @Published var usbTouchReady: Bool = false
     @Published var usbEventsDelivered: UInt64 = 0
 
     @Published var navBarVisible: Bool = true
     @Published var showQuickDrawer: Bool = false
-    @Published var trackpadMode: Bool = false
+    @Published var inputMode: TouchInputMode = .touchscreen
     @Published var rightClickArmed: Bool = false
     @Published var systemKeyboardVisible: Bool = false
     @Published var activeSafariURL: IdentifiableURL? = nil
@@ -151,7 +178,20 @@ final class VMViewModel: ObservableObject {
         aspectFillMode = b.aspectFillMode
         usbKeyboardReady = b.usbKeyboardReady
         usbTabletReady = b.usbTabletReady
+        usbTouchReady = b.usbTouchReady
         usbEventsDelivered = b.usbEventsDelivered
+    }
+
+    func cycleInputMode() {
+        inputMode = inputMode.next
+        switch inputMode {
+        case .touchscreen:
+            showToast("Input: Native 5-Finger Touchscreen (scroll, pinch & edge swipes)")
+        case .trackpad:
+            showToast("Input: Trackpad Cursor (1-finger move, 2-finger scroll)")
+        case .mouse:
+            showToast("Input: Direct Mouse (tap to click, drag to select)")
+        }
     }
 
     func setRamMB(_ mb: UInt64) {

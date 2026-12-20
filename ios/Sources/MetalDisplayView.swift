@@ -8,12 +8,33 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
-    var trackpadMode: Bool = false
+    var inputMode: TouchInputMode = .touchscreen {
+        didSet {
+            if oldValue != inputMode {
+                if oldValue == .touchscreen {
+                    cancelAllActiveTouches()
+                }
+                updateGestureEnabledState()
+            }
+        }
+    }
     var rightClickArmed: Bool = false
     var rotationQuarters: Int = 0
     var aspectFill: Bool = false
     var onRightClickConsumed: (() -> Void)?
     var onThreeFingerTap: (() -> Void)?
+
+    private struct ActiveTouch {
+        let touch: UITouch
+        let id: UInt8
+        var nx: Double
+        var ny: Double
+    }
+
+    private var activeTouches: [ActiveTouch] = []
+    private var nextContactID: UInt8 = 1
+    private var fallbackMouseTouch: UITouch? = nil
+    private var mouseRecognizers: [UIGestureRecognizer] = []
 
     private var activeDragButtons: UInt8 = 0
     private var panLastPoint: CGPoint = .zero
@@ -51,6 +72,9 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
 
         let threeFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerTap(_:)))
         threeFingerTap.numberOfTouchesRequired = 3
+        threeFingerTap.cancelsTouchesInView = false
+        threeFingerTap.delaysTouchesBegan = false
+        threeFingerTap.delaysTouchesEnded = false
         addGestureRecognizer(threeFingerTap)
 
         let dragPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
@@ -71,9 +95,26 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         longPress.allowableMovement = 12
         addGestureRecognizer(longPress)
 
+        mouseRecognizers = [singleTap, twoFingerTap, dragPan, scrollPan, longPress]
+        updateGestureEnabledState()
+
         if #available(iOS 13.4, *) {
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
             addGestureRecognizer(hover)
+        }
+    }
+
+    private func updateGestureEnabledState() {
+        let useMouseGestures = (inputMode != .touchscreen)
+        for gr in mouseRecognizers {
+            gr.isEnabled = useMouseGestures
+        }
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelAllActiveTouches()
         }
     }
 
@@ -150,6 +191,156 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         }
     }
 
+    // MARK: - True 5-Finger USB HID Multi-Touch Touchscreen (Port 3)
+
+    private func allocateContactID() -> UInt8 {
+        let id = nextContactID
+        nextContactID = nextContactID >= 250 ? 1 : (nextContactID + 1)
+        return id
+    }
+
+    private func emitTouchFrame(lifted: [ActiveTouch]) {
+        var ids = [UInt8](repeating: 0, count: 5)
+        var tips = [UInt8](repeating: 0, count: 5)
+        var xs = [Double](repeating: 0, count: 5)
+        var ys = [Double](repeating: 0, count: 5)
+        var count = 0
+
+        for item in lifted where count < 5 {
+            ids[count] = item.id
+            tips[count] = 0
+            xs[count] = item.nx
+            ys[count] = item.ny
+            count += 1
+        }
+        for item in activeTouches where count < 5 {
+            ids[count] = item.id
+            tips[count] = 1
+            xs[count] = item.nx
+            ys[count] = item.ny
+            count += 1
+        }
+        guard count > 0 else { return }
+        ids.withUnsafeBufferPointer { idBuf in
+            tips.withUnsafeBufferPointer { tipBuf in
+                xs.withUnsafeBufferPointer { xBuf in
+                    ys.withUnsafeBufferPointer { yBuf in
+                        WinIOSBridge.shared.sendTouchContactIDs(
+                            idBuf.baseAddress!,
+                            tips: tipBuf.baseAddress!,
+                            xs: xBuf.baseAddress!,
+                            ys: yBuf.baseAddress!,
+                            count: count
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private func cancelAllActiveTouches() {
+        if let fb = fallbackMouseTouch {
+            let (nx, ny) = normalizedPoint(for: fb.location(in: self))
+            PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: 0)
+            fallbackMouseTouch = nil
+        }
+        guard !activeTouches.isEmpty else { return }
+        let lifted = activeTouches
+        activeTouches.removeAll()
+        emitTouchFrame(lifted: lifted)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard inputMode == .touchscreen else {
+            super.touchesBegan(touches, with: event)
+            return
+        }
+        if rightClickArmed, activeTouches.isEmpty, let first = touches.first {
+            rightClickArmed = false
+            onRightClickConsumed?()
+            tapHaptic.impactOccurred(intensity: 0.6)
+            let (nx, ny) = normalizedPoint(for: first.location(in: self))
+            PointerController.shared.directTapAt(x: nx, y: ny, buttonMask: 2)
+            return
+        }
+        if !WinIOSBridge.shared.usbTouchReady {
+            // Early boot / UEFI fallback before Windows loads hidusb.sys for Port 3
+            if fallbackMouseTouch == nil, let first = touches.first {
+                fallbackMouseTouch = first
+                let (nx, ny) = normalizedPoint(for: first.location(in: self))
+                PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: 1)
+            }
+            return
+        }
+        for touch in touches {
+            if activeTouches.contains(where: { $0.touch === touch }) { continue }
+            guard activeTouches.count < 5 else { break }
+            let (nx, ny) = normalizedPoint(for: touch.location(in: self))
+            activeTouches.append(ActiveTouch(touch: touch, id: allocateContactID(), nx: nx, ny: ny))
+        }
+        emitTouchFrame(lifted: [])
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard inputMode == .touchscreen else {
+            super.touchesMoved(touches, with: event)
+            return
+        }
+        if let fb = fallbackMouseTouch, touches.contains(fb) {
+            let (nx, ny) = normalizedPoint(for: fb.location(in: self))
+            PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: 1)
+            return
+        }
+        var changed = false
+        for touch in touches {
+            if let idx = activeTouches.firstIndex(where: { $0.touch === touch }) {
+                let (nx, ny) = normalizedPoint(for: touch.location(in: self))
+                activeTouches[idx].nx = nx
+                activeTouches[idx].ny = ny
+                changed = true
+            }
+        }
+        if changed {
+            emitTouchFrame(lifted: [])
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard inputMode == .touchscreen else {
+            super.touchesEnded(touches, with: event)
+            return
+        }
+        if let fb = fallbackMouseTouch, touches.contains(fb) {
+            let (nx, ny) = normalizedPoint(for: fb.location(in: self))
+            PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: 0)
+            fallbackMouseTouch = nil
+            return
+        }
+        var lifted: [ActiveTouch] = []
+        for touch in touches {
+            if let idx = activeTouches.firstIndex(where: { $0.touch === touch }) {
+                var item = activeTouches.remove(at: idx)
+                let (nx, ny) = normalizedPoint(for: touch.location(in: self))
+                item.nx = nx
+                item.ny = ny
+                lifted.append(item)
+            }
+        }
+        if !lifted.isEmpty {
+            emitTouchFrame(lifted: lifted)
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard inputMode == .touchscreen else {
+            super.touchesCancelled(touches, with: event)
+            return
+        }
+        touchesEnded(touches, with: event)
+    }
+
+    // MARK: - Trackpad & Direct Mouse Gesture Handlers (Port 2)
+
     @objc private func handleSingleTap(_ gr: UITapGestureRecognizer) {
         guard gr.state == .ended else { return }
         tapHaptic.impactOccurred(intensity: 0.45)
@@ -161,7 +352,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         } else {
             mask = 1
         }
-        if trackpadMode {
+        if inputMode == .trackpad {
             PointerController.shared.clickAtCurrent(buttonMask: mask)
         } else {
             let (nx, ny) = normalizedPoint(for: gr.location(in: self))
@@ -184,7 +375,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
     @objc private func handleLongPress(_ gr: UILongPressGestureRecognizer) {
         guard gr.state == .began else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        if trackpadMode {
+        if inputMode == .trackpad {
             PointerController.shared.clickAtCurrent(buttonMask: 2)
         } else {
             let (nx, ny) = normalizedPoint(for: gr.location(in: self))
@@ -197,7 +388,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
         switch gr.state {
         case .began:
             panLastPoint = loc
-            if !trackpadMode {
+            if inputMode != .trackpad {
                 let (nx, ny) = normalizedPoint(for: loc)
                 activeDragButtons = rightClickArmed ? 2 : 1
                 if rightClickArmed {
@@ -207,7 +398,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
                 PointerController.shared.moveAbsolute(x: nx, y: ny, extraButtons: activeDragButtons)
             }
         case .changed:
-            if trackpadMode {
+            if inputMode == .trackpad {
                 let dx = loc.x - panLastPoint.x
                 let dy = loc.y - panLastPoint.y
                 panLastPoint = loc
@@ -349,7 +540,7 @@ final class MetalCanvasUIView: UIView, UIKeyInput {
 }
 
 struct MetalDisplayView: UIViewRepresentable {
-    @Binding var trackpadMode: Bool
+    @Binding var inputMode: TouchInputMode
     @Binding var rightClickArmed: Bool
     @Binding var keyboardVisible: Bool
     var rotationQuarters: Int
@@ -358,6 +549,7 @@ struct MetalDisplayView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> MetalCanvasUIView {
         let view = MetalCanvasUIView(frame: .zero)
+        view.inputMode = inputMode
         view.rotationQuarters = rotationQuarters
         view.aspectFill = aspectFill
         view.onThreeFingerTap = onThreeFingerTap
@@ -368,7 +560,7 @@ struct MetalDisplayView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: MetalCanvasUIView, context: Context) {
-        uiView.trackpadMode = trackpadMode
+        uiView.inputMode = inputMode
         uiView.rightClickArmed = rightClickArmed
         uiView.rotationQuarters = rotationQuarters
         uiView.aspectFill = aspectFill

@@ -27,6 +27,7 @@ typedef void (^WinIOSStateCallback)(void);
 @property (nonatomic, readonly) uint64_t recommendedRamMB;
 @property (nonatomic, readonly) BOOL usbKeyboardReady;
 @property (nonatomic, readonly) BOOL usbTabletReady;
+@property (nonatomic, readonly) BOOL usbTouchReady;
 @property (nonatomic, readonly) uint64_t usbEventsDelivered;
 @property (nonatomic, assign) BOOL useSafariForGuestLinks;
 
@@ -60,6 +61,11 @@ typedef void (^WinIOSStateCallback)(void);
 - (void)updateScreenSize:(CGSize)size scale:(CGFloat)scale;
 
 - (void)sendTabletNormalizedX:(double)x y:(double)y buttons:(uint8_t)buttons wheel:(int8_t)wheel;
+- (void)sendTouchContactIDs:(const uint8_t *)ids
+                       tips:(const uint8_t *)tips
+                         xs:(const double *)xs
+                         ys:(const double *)ys
+                      count:(NSInteger)count;
 - (void)sendKeyHid:(uint8_t)usage down:(BOOL)down;
 - (void)tapKeyHid:(uint8_t)usage;
 - (void)sendKeyComboWithModifiers:(NSArray<NSNumber *> *)modifiers key:(uint8_t)usage;
@@ -68,6 +74,8 @@ typedef void (^WinIOSStateCallback)(void);
 - (void)sendSearchKey;
 - (void)sendActionCenterKey;
 - (void)sendTaskViewKey;
+- (void)sendSettingsKey;
+- (void)sendTouchKeyboardKey;
 - (void)sendCtrlAltDel;
 - (void)sendAltTab;
 - (void)sendEscape;
