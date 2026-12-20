@@ -1,0 +1,53 @@
+name: Build & Release WinPhone10VM IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Build Dependencies
+        run: |
+          brew install xcodegen meson ninja pkg-config
+          python3 -m pip install --user --break-system-packages packaging || true
+
+      - name: Cache static iOS deps (libffi, glib, libslirp)
+        uses: actions/cache@v4
+        with:
+          path: ios/deps
+          key: winphone10vm-ios-deps-v1-${{ hashFiles('scripts/build_ios_deps.sh', 'patches/libslirp-v4.9.1.patch') }}
+
+      - name: Build WinPhone10VM.ipa
+        run: bash scripts/build_ipa_mac.sh
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPhone10VM-ipa
+          path: |
+            build/WinPhone10VM.ipa
+            ios/Sources/Resources/henge-jit.js
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || 'v1.0.0' }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/WinPhone10VM.ipa ios/Sources/Resources/henge-jit.js --clobber
+          else
+            gh release create "$TAG" build/WinPhone10VM.ipa ios/Sources/Resources/henge-jit.js \
+              --title "WinPhone 10 VM $TAG" \
+              --notes "Windows 10 Mobile ARM64 Emulator (Direct ARM64->ARM64 JIT) tuned for iPhone 12 Pro Max (6 GB RAM) + LiveContainer + BariStore + StikDebug on iOS 27. Includes henge-jit.js for StikDebug/BariStore TXM JIT if needed."
+          fi
