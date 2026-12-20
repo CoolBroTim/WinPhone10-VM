@@ -107,13 +107,13 @@ struct SessionView: View {
             .fileImporter(
                 isPresented: $showFileImporter,
                 allowedContentTypes: [.data, .item],
-                allowsMultipleSelection: false
+                allowsMultipleSelection: activeImportSlot == .disk
             ) { result in
                 guard let slot = activeImportSlot else { return }
                 switch result {
                 case .success(let urls):
-                    if let first = urls.first {
-                        vm.importFile(url: first, slot: slot)
+                    if !urls.isEmpty {
+                        vm.importFiles(urls: urls, slot: slot)
                     }
                 case .failure(let error):
                     vm.showToast("Picker error: \(error.localizedDescription)")
@@ -332,7 +332,7 @@ struct SessionView: View {
                     fileSlotRow(
                         title: "Windows 10 ARM64 Disk",
                         present: vm.hasDiskImage,
-                        detail: vm.hasDiskImage ? vm.detectedDiskFilename : "Import windows10m.hvsparse or .img",
+                        detail: vm.hasDiskImage ? vm.detectedDiskFilename : "Select windows10m.hvspz.part1 + part2 (multi-select!)",
                         slot: .disk
                     )
 

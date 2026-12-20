@@ -82,6 +82,7 @@ targets:
           - -lffi
           - -lresolv
           - -liconv
+          - -lz
     dependencies:
       - sdk: AVFoundation.framework
       - sdk: SafariServices.framework

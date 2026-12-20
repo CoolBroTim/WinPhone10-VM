@@ -46,7 +46,7 @@ $(B)/%.o: devices/%.c devices/*.h core/*.h host/*.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(B)/winvm: $(B)/main_mac.o $(ENGINE) $(DEV) $(VM_HOST)
-	$(CC) $(B)/main_mac.o $(ENGINE) $(DEV) $(VM_HOST) $(SLIRP_LIBS) $(MAC_FRAMEWORKS) -o $@
+	$(CC) $(B)/main_mac.o $(ENGINE) $(DEV) $(VM_HOST) $(SLIRP_LIBS) -lz $(MAC_FRAMEWORKS) -o $@
 
 $(B)/test_classify: tests/test_classify.c tests/classify_cases.s $(B)/classify.o
 	$(CC) $(CFLAGS) $^ -o $@
@@ -58,7 +58,7 @@ $(B)/test_mmu: tests/test_mmu.c $(ENGINE)
 	$(CC) $(CFLAGS) tests/test_mmu.c $(ENGINE) -o $@
 
 $(B)/hvsparse: tools/hvsparse_main.c host/hvsparse.c host/hvsparse.h | $(B)
-	$(CC) $(CFLAGS) tools/hvsparse_main.c host/hvsparse.c -o $@
+	$(CC) $(CFLAGS) tools/hvsparse_main.c host/hvsparse.c -lz -o $@
 
 $(B)/test_%: tests/test_%.c tests/%_programs.S tests/harness.S tests/harness.h $(ENGINE)
 	$(CC) $(CFLAGS) -Itests tests/test_$*.c tests/$*_programs.S tests/harness.S $(ENGINE) -o $@

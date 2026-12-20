@@ -292,19 +292,42 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     return [self machineDirectory];
 }
 
-- (nullable NSString *)findSparseDiskIn:(NSString *)dir {
+- (NSArray<NSString *> *)findSparseDiskPartsIn:(NSString *)dir {
     NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *name in @[@"windows10m.hvsparse", @"windows10.hvsparse", @"windows11.hvsparse"]) {
-        NSString *p = [dir stringByAppendingPathComponent:name];
-        if ([fm fileExistsAtPath:p]) return p;
-    }
-    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil];
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:dir error:nil] ?: @[];
+
+    /* 1. Multi-part split archives: *.hvspz.part1, *.hvspz.part2, ... or *.hvsparse.part1 ... */
+    NSMutableArray<NSString *> *parts = [NSMutableArray array];
     for (NSString *item in items) {
-        if ([[item.pathExtension lowercaseString] isEqualToString:@"hvsparse"]) {
-            return [dir stringByAppendingPathComponent:item];
+        NSString *lower = item.lowercaseString;
+        if ([lower containsString:@".hvspz.part"] || [lower containsString:@".hvsparse.part"]) {
+            [parts addObject:[dir stringByAppendingPathComponent:item]];
         }
     }
-    return nil;
+    if (parts.count > 0) {
+        [parts sortUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            NSRange ra = [a.lowercaseString rangeOfString:@".part" options:NSBackwardsSearch];
+            NSRange rb = [b.lowercaseString rangeOfString:@".part" options:NSBackwardsSearch];
+            NSInteger na = (ra.location != NSNotFound) ? [[a substringFromIndex:NSMaxRange(ra)] integerValue] : 0;
+            NSInteger nb = (rb.location != NSNotFound) ? [[b substringFromIndex:NSMaxRange(rb)] integerValue] : 0;
+            if (na != nb) return na < nb ? NSOrderedAscending : NSOrderedDescending;
+            return [a compare:b options:NSNumericSearch];
+        }];
+        return parts;
+    }
+
+    /* 2. Single-file compressed (.hvspz) or uncompressed (.hvsparse) */
+    for (NSString *name in @[@"windows10m.hvspz", @"windows10m.hvsparse", @"windows10.hvspz", @"windows10.hvsparse", @"windows11.hvspz", @"windows11.hvsparse"]) {
+        NSString *p = [dir stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:p]) return @[p];
+    }
+    for (NSString *item in items) {
+        NSString *ext = item.pathExtension.lowercaseString;
+        if ([ext isEqualToString:@"hvspz"] || [ext isEqualToString:@"hvsparse"]) {
+            return @[[dir stringByAppendingPathComponent:item]];
+        }
+    }
+    return @[];
 }
 
 - (nullable NSString *)findRawDiskIn:(NSString *)dir {
@@ -336,21 +359,24 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
 
 - (BOOL)hasDiskImage {
     NSString *dir = [self machineDirectory];
-    return [self findRawDiskIn:dir] != nil || [self findSparseDiskIn:dir] != nil;
+    return [self findRawDiskIn:dir] != nil || [self findSparseDiskPartsIn:dir].count > 0;
 }
 
 - (NSString *)detectedDiskFilename {
     NSString *dir = [self machineDirectory];
     NSString *raw = [self findRawDiskIn:dir];
     if (raw) return raw.lastPathComponent;
-    NSString *sparse = [self findSparseDiskIn:dir];
-    if (sparse) return sparse.lastPathComponent;
+    NSArray<NSString *> *parts = [self findSparseDiskPartsIn:dir];
+    if (parts.count > 1) {
+        return [NSString stringWithFormat:@"%@ (%lu parts)", parts.firstObject.lastPathComponent, (unsigned long)parts.count];
+    }
+    if (parts.count == 1) return parts.firstObject.lastPathComponent;
     return @"None";
 }
 
 - (BOOL)needsSparseUnpack {
     NSString *dir = [self machineDirectory];
-    return [self findSparseDiskIn:dir] != nil;
+    return [self findSparseDiskPartsIn:dir].count > 0;
 }
 
 - (BOOL)hasProvisionedMachine {
@@ -370,8 +396,13 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
         } else if ([slot isEqualToString:@"vars"]) {
             destName = @"vars.fd";
         } else {
-            NSString *ext = sourceURL.pathExtension.lowercaseString;
-            if ([ext isEqualToString:@"hvsparse"]) {
+            NSString *orig = sourceURL.lastPathComponent;
+            NSString *lower = orig.lowercaseString;
+            if ([lower containsString:@".hvspz.part"] || [lower containsString:@".hvsparse.part"]) {
+                destName = orig;
+            } else if ([lower hasSuffix:@".hvspz"]) {
+                destName = @"windows10m.hvspz";
+            } else if ([lower hasSuffix:@".hvsparse"]) {
                 destName = @"windows10m.hvsparse";
             } else {
                 destName = @"windows10m.img";
@@ -424,41 +455,46 @@ static void unpack_progress_cb(uint64_t done, uint64_t total, void *opaque) {
     }
 
     if (![self hasProvisionedMachine]) {
-        _vmStatus = @"Import code.fd, vars.fd, and windows10m.hvsparse (or .img) into Documents/Machines/Win10Mobile";
+        _vmStatus = @"Import code.fd, vars.fd, and windows10m.hvspz.part1/part2 (or .img)";
         dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
         [self notifyChanged];
         return;
     }
 
     NSString *dir = [self machineDirectory];
-    NSString *sparsePath = [self findSparseDiskIn:dir];
-    if (sparsePath) {
+    NSArray<NSString *> *sparseParts = [self findSparseDiskPartsIn:dir];
+    if (sparseParts.count > 0) {
         _unpacking = YES;
         _unpackProgress = 0.0;
-        _vmStatus = @"Unpacking Windows 10 Mobile NVMe image (0%)...";
+        _vmStatus = [NSString stringWithFormat:@"Unpacking Windows 10 Mobile NVMe (%lu part%@)...",
+                     (unsigned long)sparseParts.count, sparseParts.count == 1 ? @"" : @"s"];
         dispatch_async(_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
         [self notifyChanged];
 
-        NSString *dstName = [sparsePath.lastPathComponent.stringByDeletingPathExtension stringByAppendingPathExtension:@"img"];
-        NSString *dst = [dir stringByAppendingPathComponent:dstName];
+        NSString *dst = [dir stringByAppendingPathComponent:@"windows10m.img"];
         NSString *tmpDst = [dst stringByAppendingString:@".unpacking"];
+        NSArray<NSString *> *partsCopy = [sparseParts copy];
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             unlink(tmpDst.fileSystemRepresentation);
             unlink(dst.fileSystemRepresentation);
+            size_t n = partsCopy.count;
+            const char **cparts = calloc(n, sizeof(char *));
+            for (size_t i = 0; i < n; i++) cparts[i] = partsCopy[i].fileSystemRepresentation;
             UnpackCtx ctx = {.bridge = self, .lastUpdate = 0};
-            int rc = hv_sparse_unpack(sparsePath.fileSystemRepresentation, tmpDst.fileSystemRepresentation, unpack_progress_cb, &ctx);
+            int rc = hv_sparse_unpack_parts(cparts, n, tmpDst.fileSystemRepresentation, unpack_progress_cb, &ctx);
+            free(cparts);
             dispatch_async(dispatch_get_main_queue(), ^{
                 self->_unpacking = NO;
                 if (rc == 0) {
                     unlink(dst.fileSystemRepresentation);
                     rename(tmpDst.fileSystemRepresentation, dst.fileSystemRepresentation);
-                    unlink(sparsePath.fileSystemRepresentation);
+                    for (NSString *p in partsCopy) unlink(p.fileSystemRepresentation);
                     self->_unpackProgress = 1.0;
                     [self startConfiguredVMInDirectory:dir diskPath:dst];
                 } else {
                     unlink(tmpDst.fileSystemRepresentation);
-                    self->_vmStatus = @"Error: failed to unpack sparse disk image";
+                    self->_vmStatus = @"Error: failed to unpack disk image (make sure all .part files are imported!)";
                     dispatch_async(self->_diagQueue, ^{ [self writeDiagnosticsSnapshot]; });
                     [self notifyChanged];
                 }

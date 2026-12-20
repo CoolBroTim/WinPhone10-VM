@@ -186,16 +186,26 @@ final class VMViewModel: ObservableObject {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
-    func importFile(url: URL, slot: ImportSlot) {
-        do {
-            try WinIOSBridge.shared.importFile(at: url, forSlot: slot.rawValue)
-            syncFromBridge()
+    func importFiles(urls: [URL], slot: ImportSlot) {
+        var imported = 0
+        var lastErr: Error? = nil
+        for url in urls {
+            do {
+                try WinIOSBridge.shared.importFile(at: url, forSlot: slot.rawValue)
+                imported += 1
+            } catch {
+                lastErr = error
+            }
+        }
+        syncFromBridge()
+        if imported > 0 && lastErr == nil {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
-            showToast("Imported \(slot.title)")
-        } catch {
-            syncFromBridge()
+            showToast("Imported \(imported) file\(imported == 1 ? "" : "s") for \(slot.title)")
+        } else if imported > 0 {
+            showToast("Imported \(imported)/\(urls.count): \(lastErr?.localizedDescription ?? "")")
+        } else {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
-            showToast("Import failed: \(error.localizedDescription)")
+            showToast("Import failed: \(lastErr?.localizedDescription ?? "Unknown error")")
         }
     }
 
