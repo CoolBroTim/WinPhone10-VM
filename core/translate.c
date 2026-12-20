@@ -1819,7 +1819,7 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
         return 1;
     case HV_INSN_EXCEPTION:
         put_helper(e, pc, insn, HV_OP_EXCEPTION);
-        if ((insn & 0xffe0001f) == 0xd4000002 && (e->flags & HV_BLOCK_EL1)) return 0; /* HVC returns like a call */
+        if (((insn & 0xffe0001f) == 0xd4000002 || (insn & 0xffe0001f) == 0xd4000003) && (e->flags & HV_BLOCK_EL1)) return 0; /* HVC/SMC returns like a call */
         put_exit(e, pc + 4);
         return 1;
     case HV_INSN_ERET:

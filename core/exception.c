@@ -136,6 +136,7 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
         fprintf(stderr, "psci %#llx x1 %#llx x2 %#llx x3 %#llx pc %llx\n", (unsigned long long)fn, (unsigned long long)cpu->x[1],
                 (unsigned long long)cpu->x[2], (unsigned long long)cpu->x[3], (unsigned long long)cpu->pc);
     switch ((uint32_t)fn) {
+    case 0x80000000: return 0x10001;                         /* SMCCC_VERSION: 1.1 */
     case 0x84000000: return 0x10000;                         /* PSCI_VERSION: 1.0 */
     case 0x84000006: return 2;                               /* MIGRATE_INFO_TYPE: no trusted OS */
     case 0x84000008:                                         /* SYSTEM_OFF */
@@ -233,7 +234,7 @@ int hv_exception_insn(HvCpu *cpu, uint32_t insn, uint64_t pc) {
         hv_take_exception(cpu, HV_EXC_SYNC, HV_EC_SVC64 << 26 | 1u << 25 | imm16, 0, 0, pc + 4);
         return 1;
     }
-    if (opc == 0 && ll == 2 && cpu->el == 1) { /* HVC: the hypervisor's PSCI and vmapple's PAC calls */
+    if (opc == 0 && (ll == 2 || ll == 3) && cpu->el == 1) { /* HVC/SMC: PSCI, SMCCC (Win10 19041 winload probes SMC 0xC3000001), and vmapple PAC */
         cpu->x[0] = psci(cpu, cpu->x[0]);
         if (!cpu->halted && !cpu->off) return 0; /* like a call: the block carries on (xnu makes one per context switch) */
         cpu->pc = pc + 4;
